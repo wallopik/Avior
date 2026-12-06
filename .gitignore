@@ -1,0 +1,19 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Внутренние материалы: не публиковать (см. docs/architecture/overview.md §8)
+/internal/
+/HANDOFF.md
+
+# Секреты и локальные конфиги
+.env
+*.env
+*.pem
+*.pfx
+*.key
+
+# Артефакты
+*.pdb
+/dist/
+/tg_files/
