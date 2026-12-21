@@ -269,8 +269,8 @@ fn launcher_layout_and_catalog_scope() {
     let mods = &r["collectors"][0]["files"];
     assert_eq!(mods.as_array().unwrap().len(), 1);
     assert_eq!(
-        mods[0]["path"],
-        json!(root.join("mods/1.21/Meteor-Client.JAR"))
+        Path::new(mods[0]["path"].as_str().unwrap()),
+        root.join("mods/1.21/Meteor-Client.JAR")
     );
     assert_eq!(mods[0]["sha512"], format!("{:x}", Sha512::digest(b"abc")));
     assert_eq!(r["other_jars"].as_array().unwrap().len(), 3);
