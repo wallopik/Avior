@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod theme;
 use avior_protocol::{Invitation, Session, discovery, processes, scan};
 use eframe::egui;
 use serde_json::Value;
@@ -9,6 +10,7 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
     thread,
 };
+use theme::*;
 
 enum Event {
     Connected(Invitation, Session),
@@ -20,7 +22,7 @@ struct App {
     key: String,
     instances: std::collections::BTreeMap<PathBuf, (String, bool)>,
     check_processes: bool,
-    save_path: String,
+    failed: bool,
     session: Option<(Invitation, Session)>,
     report: Option<Value>,
     preview: String,
@@ -37,7 +39,7 @@ impl Default for App {
             key: String::new(),
             instances: Default::default(),
             check_processes: cfg!(windows),
-            save_path: "avior-report.json".into(),
+            failed: false,
             session: None,
             report: None,
             preview: String::new(),
@@ -51,89 +53,180 @@ impl Default for App {
 }
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
         while let Ok(event) = self.rx.try_recv() {
             self.busy = false;
+            self.failed = matches!(event, Event::Error(_));
             match event {
                 Event::Connected(invitation, session) => {
                     self.key.clear();
                     self.session = Some((invitation, session));
-                    self.status = "Подключено".into();
+                    self.status.clear();
                 }
                 Event::Scanned(report) => {
                     self.preview = serde_json::to_string_pretty(&report).unwrap_or_default();
                     self.report = Some(report);
-                    self.status = "Проверьте отчёт перед отправкой".into();
+                    self.status.clear();
                 }
                 Event::Sent => {
                     self.sent = true;
-                    self.status = "Отчёт отправлен".into();
+                    self.status.clear();
                 }
                 Event::Error(error) => self.status = error,
             }
         }
-        egui::ScrollArea::vertical().id_salt("main").show(ui,|ui|{
-            ui.heading("Avior");
-            ui.label(&self.status);
-            if self.busy {
+        let step = usize::from(self.session.is_some()) + usize::from(self.report.is_some());
+        rail(ui, step);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(32))
+            .show(ui, |ui| {
+                let height = ui.available_height();
+                egui::ScrollArea::vertical()
+                    .id_salt(("main", step))
+                    .show(ui, |ui| {
+                        self.page(ui, step, height);
+                    });
+            });
+    }
+}
+impl App {
+    fn page(&mut self, ui: &mut egui::Ui, step: usize, height: f32) {
+        ui.set_width(ui.available_width());
+        if step == 0 {
+            ui.add_space((height - 350.).max(0.) * 0.42);
+        }
+        if let Some((_, session)) = &self.session {
+            hint(
+                ui,
+                &format!("{}  ·  {}", session.server_name, session.minecraft_nick),
+            );
+        }
+        title(
+            ui,
+            match step {
+                0 => "Подключение к проверке",
+                1 => "Что проверить?",
+                _ if self.sent => "Отчёт отправлен",
+                _ => "Проверьте отчёт",
+            },
+        );
+        if self.busy {
+            ui.horizontal(|ui| {
                 ui.spinner();
-                return;
+                ui.label(["Подключаемся…", "Собираем отчёт…", "Отправляем отчёт…"][step]);
+            });
+            return;
+        }
+        if !self.status.is_empty() {
+            ui.colored_label(
+                if self.failed {
+                    egui::Color32::from_rgb(255, 154, 141)
+                } else {
+                    MINT
+                },
+                &self.status,
+            );
+        }
+        if let Some((invitation, session)) = self.session.clone() {
+            if self.report.is_some() {
+                self.review(ui, invitation, session);
+            } else {
+                self.selection(ui, session);
             }
-            if self.session.is_none() {
-                ui.label("Введите одноразовый ключ администратора");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.key)
-                        .password(true)
-                        .desired_width(500.0),
-                );
-                if ui.button("Подключиться").clicked() {
-                    match Invitation::parse(self.key.trim()) {
-                        Ok(invitation) => {
-                            self.busy = true;
-                            let tx = self.tx.clone();
-                            let ctx = ctx.clone();
-                            thread::spawn(move || {
-                                let event = match invitation.connect() {
-                                    Ok(s) => Event::Connected(invitation, s),
-                                    Err(e) => Event::Error(e),
-                                };
-                                let _ = tx.send(event);
-                                ctx.request_repaint();
-                            });
-                        }
-                        Err(error) => self.status = error.into(),
-                    }
+        } else {
+            self.connect(ui);
+        }
+    }
+    fn connect(&mut self, ui: &mut egui::Ui) {
+        hint(
+            ui,
+            "Введите одноразовый ключ от администратора сервера Minecraft.",
+        );
+        ui.add_space(16.);
+        ui.label("Ключ подключения");
+        let input = ui.add(
+            egui::TextEdit::singleline(&mut self.key)
+                .hint_text("Вставьте ключ")
+                .password(true)
+                .margin(12)
+                .desired_width(f32::INFINITY),
+        );
+        if input.changed() {
+            self.status.clear();
+        }
+        let ready = !self.key.trim().is_empty();
+        if primary(ui, "Подключиться", ready)
+            || (ready && input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+        {
+            match Invitation::parse(self.key.trim()) {
+                Ok(invitation) => {
+                    self.busy = true;
+                    let tx = self.tx.clone();
+                    let ctx = ui.ctx().clone();
+                    thread::spawn(move || {
+                        let event = match invitation.connect() {
+                            Ok(s) => Event::Connected(invitation, s),
+                            Err(e) => Event::Error(e),
+                        };
+                        let _ = tx.send(event);
+                        ctx.request_repaint();
+                    });
                 }
-            } else if let Some((invitation, session)) = self.session.clone() {
-                ui.label(format!(
-                    "{} · {}",
-                    session.server_name, session.minecraft_nick
-                ));
-                ui.label("Выберите инстансы. В отчёт попадут полные пути, SHA-512 всех JAR и ZIP ресурспаков, совпадения по именам файлов и папок.");
-                let mut changed = false;
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Найти инстансы").clicked() {
-                        for (path, label) in discovery::installed() {
-                            self.instances.entry(path).or_insert((label, false));
-                        }
-                        self.status = format!("Найдено инстансов — {}", self.instances.len());
-                    }
-                    if ui.button("Добавить папку").clicked()
-                        && let Some(base) = rfd::FileDialog::new().pick_folder()
-                    {
-                        let paths = discovery::discover(&base);
-                        self.status = format!("В папке найдено инстансов — {}", paths.len());
-                        for path in paths {
-                            self.instances
-                                .entry(path.clone())
-                                .or_insert(("Вручную".into(), path == base));
-                        }
-                        changed = true;
-                    }
-                });
+                Err(error) => {
+                    self.failed = true;
+                    self.status = error.into();
+                }
+            }
+        }
+        ui.add_space(6.);
+        hint(
+            ui,
+            "Вы сами выбираете данные и решаете, отправлять ли отчёт после просмотра.",
+        );
+    }
+    fn selection(&mut self, ui: &mut egui::Ui, session: Session) {
+        hint(
+            ui,
+            "Выберите папки Minecraft. В отчёт войдут полные пути, SHA-512 файлов JAR и ZIP ресурспаков, совпадения по именам файлов и папок.",
+        );
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Найти инстансы").clicked() {
+                self.failed = false;
+                for (path, label) in discovery::installed() {
+                    self.instances.entry(path).or_insert((label, false));
+                }
+                self.status = format!("Найдено инстансов — {}", self.instances.len());
+            }
+            if ui.button("Добавить папку").clicked()
+                && let Some(base) = rfd::FileDialog::new().pick_folder()
+            {
+                self.failed = false;
+                let paths = discovery::discover(&base);
+                self.status = format!("В папке найдено инстансов — {}", paths.len());
+                for path in paths {
+                    self.instances
+                        .entry(path.clone())
+                        .or_insert(("Вручную".into(), path == base));
+                }
+                changed = true;
+            }
+        });
+        let empty = self.instances.is_empty();
+        egui::Frame::new()
+            .fill(INK)
+            .corner_radius(10)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if empty {
+                    hint(
+                        ui,
+                        "Список пуст. Запустите поиск или укажите папку игры вручную.",
+                    );
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("instances")
-                    .max_height(130.)
+                    .max_height(180.)
                     .show(ui, |ui| {
                         for (path, (label, selected)) in &mut self.instances {
                             changed |= ui
@@ -141,121 +234,151 @@ impl eframe::App for App {
                                 .changed();
                         }
                     });
-                if cfg!(windows) {
-                    changed |= ui.checkbox(&mut self.check_processes,"Проверить запущенный Minecraft, пути DLL, Java-агентов и события Sysmon с запуска игры").changed();
-                }
-                if changed {
-                    self.report = None;
-                    self.preview.clear();
-                }
-                if ui.button("Собрать отчёт").clicked() {
-                    self.busy = true;
-                    self.report = None;
-                    self.sent = false;
-                    let paths: Vec<_> = self
-                        .instances
-                        .iter()
-                        .filter(|(_, (_, selected))| *selected)
-                        .map(|(path, _)| path.clone())
-                        .collect();
-                    let check_processes = self.check_processes;
-                    let session = session.clone();
-                    let tx = self.tx.clone();
-                    let ctx = ctx.clone();
-                    thread::spawn(move || {
-                        let runtime = check_processes.then(processes::snapshot);
-                        let result = if paths.is_empty() && check_processes {
-                            Ok(
-                                serde_json::json!({"schema_version":2,"collectors":[{"id":"minecraft.mods","status":"skipped","files":[]},{"id":"minecraft.resourcepacks","status":"skipped","files":[]}]}),
-                            )
+            });
+        if cfg!(windows) {
+            changed |= ui.checkbox(&mut self.check_processes,"Проверить запущенный Minecraft, пути DLL, Java-агентов и события Sysmon с запуска игры").changed();
+        }
+        if changed && self.failed {
+            self.status.clear();
+        }
+        let count = self
+            .instances
+            .values()
+            .filter(|(_, selected)| *selected)
+            .count();
+        hint(ui, &format!("Выбрано папок: {count}"));
+        if primary(ui, "Собрать отчёт", count > 0 || self.check_processes) {
+            self.busy = true;
+            self.report = None;
+            self.sent = false;
+            let paths: Vec<_> = self
+                .instances
+                .iter()
+                .filter(|(_, (_, selected))| *selected)
+                .map(|(path, _)| path.clone())
+                .collect();
+            let check_processes = self.check_processes;
+
+            let tx = self.tx.clone();
+            let ctx = ui.ctx().clone();
+            thread::spawn(move || {
+                let runtime = check_processes.then(processes::snapshot);
+                let result = if paths.is_empty() && check_processes {
+                    Ok(
+                        serde_json::json!({"schema_version":2,"collectors":[{"id":"minecraft.mods","status":"skipped","files":[]},{"id":"minecraft.resourcepacks","status":"skipped","files":[]}]}),
+                    )
+                } else {
+                    scan::scan_many(&paths)
+                };
+                let event = match result {
+                    Ok(mut report) => {
+                        if let Some(snapshot) = runtime {
+                            report["minecraft_runtime"] = snapshot;
+                        }
+                        report["server_name"] = session.server_name.into();
+                        report["session_id"] = session.session_id.into();
+                        report["minecraft_nick"] = session.minecraft_nick.into();
+                        if serde_json::to_vec(&report).unwrap().len() > 4 * 1024 * 1024 {
+                            Event::Error("Отчёт больше 4 МиБ. Выберите меньше инстансов".into())
                         } else {
-                            scan::scan_many(&paths)
-                        };
-                        let event = match result {
-                            Ok(mut report) => {
-                                if let Some(snapshot) = runtime {
-                                    report["minecraft_runtime"] = snapshot;
-                                }
-                                report["server_name"] = session.server_name.into();
-                                report["session_id"] = session.session_id.into();
-                                report["minecraft_nick"] = session.minecraft_nick.into();
-                                if serde_json::to_vec(&report).unwrap().len() > 4 * 1024 * 1024 {
-                                    Event::Error(
-                                        "Отчёт больше 4 МиБ. Выберите меньше инстансов".into(),
-                                    )
-                                } else {
-                                    Event::Scanned(report)
-                                }
-                            }
-                            Err(error) => Event::Error(error),
-                        };
-                        let _ = tx.send(event);
-                        ctx.request_repaint();
-                    });
-                }
-                if let Some(report) = self.report.as_ref() {
-                    if let Some(runtime) = report.get("minecraft_runtime") {
-                        if runtime["status"] != "ok" {
-                            ui.label("Проверка процессов недоступна");
-                        } else {
-                            ui.label(format!(
-                                "Процессов Minecraft найдено — {}. Не удалось определить — {}",
-                                runtime["processes"].as_array().map_or(0, Vec::len),
-                                runtime["unclassified"]
-                            ));
-                            for game in runtime["processes"].as_array().into_iter().flatten() {
-                                ui.label(format!(
-                                    "PID {} · модули {} · внешние {} · Sysmon {} · удалённые потоки {}",
-                                    game["pid"], game["module_status"], game["external_modules"], game["history_status"],game["remote_thread_events"]
-                                ));
-                            }
+                            Event::Scanned(report)
                         }
                     }
-                    ui.label(
-                        "Внешняя DLL, удалённый поток или совпадение имени сами по себе не доказывают использование чита. Отправка выполняется только по вашему нажатию.",
-                    );
-                    egui::ScrollArea::vertical()
-                        .max_height(280.0)
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut self.preview)
-                                    .interactive(false)
-                                    .desired_width(f32::INFINITY),
-                            );
-                        });
-                    ui.horizontal(|ui| {
-                        ui.label("Файл отчёта:");
-                        ui.text_edit_singleline(&mut self.save_path);
-                        if ui.button("Сохранить").clicked() {
-                            self.status = match std::fs::write(&self.save_path, &self.preview) {
-                                Ok(()) => "Отчёт сохранён".into(),
-                                Err(_) => "Не удалось сохранить отчёт".into(),
-                            };
-                        }
-                    });
-                    if !self.sent && ui.button("Отправить отчёт").clicked() {
-                        let report = report.clone();
-                        self.busy = true;
-                        let tx = self.tx.clone();
-                        let ctx = ctx.clone();
-                        thread::spawn(move || {
-                            let event = match invitation.upload(&session, &report) {
-                                Ok(_) => Event::Sent,
-                                Err(error) => Event::Error(error),
-                            };
-                            let _ = tx.send(event);
-                            ctx.request_repaint();
-                        });
+                    Err(error) => Event::Error(error),
+                };
+                let _ = tx.send(event);
+                ctx.request_repaint();
+            });
+        }
+    }
+    fn review(&mut self, ui: &mut egui::Ui, invitation: Invitation, session: Session) {
+        if let Some(report) = self.report.as_ref() {
+            if !self.sent && ui.button("Изменить выбор").clicked() {
+                self.report = None;
+                self.preview.clear();
+                self.status.clear();
+                return;
+            }
+            if let Some(runtime) = report.get("minecraft_runtime") {
+                if runtime["status"] != "ok" {
+                    ui.label("Проверка процессов недоступна");
+                } else {
+                    ui.label(format!(
+                        "Процессов Minecraft найдено — {}. Не удалось определить — {}",
+                        runtime["processes"].as_array().map_or(0, Vec::len),
+                        runtime["unclassified"]
+                    ));
+                    for game in runtime["processes"].as_array().into_iter().flatten() {
+                        ui.label(format!(
+                            "PID {} · модули {} · внешние {} · Sysmon {} · удалённые потоки {}",
+                            game["pid"],
+                            game["module_status"],
+                            game["external_modules"],
+                            game["history_status"],
+                            game["remote_thread_events"]
+                        ));
                     }
                 }
             }
-        });
+            ui.label(
+                        "Внешняя DLL, удалённый поток или совпадение имени сами по себе не доказывают использование чита.",
+                    );
+            egui::Frame::new()
+                .fill(INK)
+                .corner_radius(8)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::both().max_height(230.).show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&self.preview).monospace())
+                                .extend()
+                                .selectable(true),
+                        );
+                    });
+                });
+            if ui.button("Сохранить JSON…").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("avior-report.json")
+                    .save_file()
+            {
+                self.failed = std::fs::write(path, &self.preview).is_err();
+                self.status = if self.failed {
+                    "Не удалось сохранить отчёт"
+                } else {
+                    "Отчёт сохранён"
+                }
+                .into();
+            }
+            if !self.sent && primary(ui, "Отправить отчёт", true) {
+                let report = report.clone();
+                self.busy = true;
+                let tx = self.tx.clone();
+                let ctx = ui.ctx().clone();
+                thread::spawn(move || {
+                    let event = match invitation.upload(&session, &report) {
+                        Ok(_) => Event::Sent,
+                        Err(error) => Event::Error(error),
+                    };
+                    let _ = tx.send(event);
+                    ctx.request_repaint();
+                });
+            }
+        }
     }
 }
 fn main() -> eframe::Result {
     eframe::run_native(
         "Avior",
-        eframe::NativeOptions::default(),
-        Box::new(|_| Ok(Box::<App>::default())),
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([850., 640.])
+                .with_min_inner_size([690., 480.]),
+            ..Default::default()
+        },
+        Box::new(|cc| {
+            install(&cc.egui_ctx);
+            Ok(Box::<App>::default())
+        }),
     )
 }
