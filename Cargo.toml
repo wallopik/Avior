@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/avior-cli", "crates/avior-core", "crates/avior-protocol", "crates/avior-desktop"]
+resolver = "3"

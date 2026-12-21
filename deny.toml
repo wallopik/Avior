@@ -1,0 +1,10 @@
+[advisories]
+yanked = "deny"
+
+[licenses]
+include-dev = true
+allow = ["Apache-2.0", "BSD-3-Clause", "BSL-1.0", "CDLA-Permissive-2.0", "GPL-3.0-or-later", "ISC", "MIT", "OFL-1.1", "Ubuntu-font-1.0", "Unicode-3.0", "Zlib"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

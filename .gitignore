@@ -1,0 +1,36 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Внутренние материалы: не публиковать (см. docs/architecture/overview.md §8)
+/internal/
+/HANDOFF.md
+
+# Секреты и локальные конфиги
+.env
+*.env
+*.pem
+*.pfx
+*.key
+
+# Артефакты
+*.pdb
+/dist/
+/tg_files/
+
+# Private MVP services and local data
+/internal/
+__pycache__/
+*.pyc
+/desktop/session.json
+
+# Local documentation and planning materials
+/docs/
+/desktop/README.md
+/AUDIT_PROMPT.md
+/MANIFEST.md
+/SECURITY.md
+
+# Предыдущее Python-приложение хранится только локально во время миграции.
+/desktop/
+/tests/

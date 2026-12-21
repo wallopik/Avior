@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Report",
+  "description": "Report format used by the local preview.",
+  "type": "object",
+  "properties": {
+    "client_commit": {
+      "type": "string"
+    },
+    "client_version": {
+      "type": "string"
+    },
+    "collectors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CollectorRun"
+      }
+    },
+    "elevated": {
+      "description": "Null when the preview did not check the process privileges.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "schema_version",
+    "client_version",
+    "client_commit",
+    "collectors"
+  ],
+  "$defs": {
+    "CollectorId": {
+      "type": "string",
+      "enum": [
+        "minecraft.mods",
+        "minecraft.resourcepacks"
+      ]
+    },
+    "CollectorRun": {
+      "type": "object",
+      "properties": {
+        "duration_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "id": {
+          "$ref": "#/$defs/CollectorId"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/FileInventory"
+            },
+            "status": {
+              "type": "string",
+              "const": "ok"
+            }
+          },
+          "required": [
+            "status",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/SkipReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "skipped"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/FailureReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "failed"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ]
+        }
+      ],
+      "required": [
+        "id",
+        "version",
+        "duration_ms"
+      ]
+    },
+    "FailureReason": {
+      "type": "string",
+      "enum": [
+        "access_denied",
+        "collection_failed",
+        "mods_directory_missing",
+        "expected_directory",
+        "unsafe_path",
+        "limit_exceeded"
+      ]
+    },
+    "FileInventory": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HashedFile"
+          }
+        },
+        "skipped_links": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "files",
+        "skipped_links"
+      ]
+    },
+    "HashedFile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "File basename, without the path to the instance.",
+          "type": "string"
+        },
+        "sha512": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sha512"
+      ]
+    },
+    "SkipReason": {
+      "type": "string",
+      "enum": [
+        "needs_elevation",
+        "unsupported_platform",
+        "directory_missing"
+      ]
+    }
+  }
+}
