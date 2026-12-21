@@ -47,8 +47,10 @@ pub fn discover(base: &Path) -> Vec<PathBuf> {
     for folder in [
         "",
         "instances",
+        #[cfg(not(windows))]
         "Instances",
         "profiles",
+        #[cfg(not(windows))]
         "Profiles",
         "versions",
         "modpacks",
