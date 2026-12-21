@@ -1,9 +1,10 @@
 use eframe::egui::*;
+pub const BG: Color32 = Color32::from_rgb(35, 37, 39);
 
-pub const ACCENT: Color32 = Color32::from_rgb(143, 206, 255);
-pub const INK: Color32 = Color32::from_rgb(9, 12, 15);
-const MUTED: Color32 = Color32::from_rgb(142, 150, 159);
-const EDGE: Color32 = Color32::from_rgb(43, 53, 61);
+pub const ACCENT: Color32 = Color32::from_rgb(121, 255, 211);
+pub const INK: Color32 = Color32::from_rgb(27, 29, 30);
+const MUTED: Color32 = Color32::from_rgb(201, 207, 205);
+const EDGE: Color32 = Color32::from_rgb(68, 87, 81);
 const TEXT: Color32 = Color32::from_rgb(247, 248, 250);
 
 pub fn install(ctx: &Context) {
@@ -34,18 +35,18 @@ pub fn install(ctx: &Context) {
             s.text_styles.insert(style, FontId::proportional(16.));
         }
         let v = &mut s.visuals;
-        v.panel_fill = Color32::BLACK;
+        v.panel_fill = BG;
         v.extreme_bg_color = INK;
         v.override_text_color = Some(TEXT);
         v.selection.stroke = Stroke::new(1.5, ACCENT);
-        v.selection.bg_fill = Color32::from_rgb(32, 64, 90);
+        v.selection.bg_fill = Color32::from_rgb(24, 76, 62);
         for (w, brightness) in [
-            (&mut v.widgets.inactive, 18),
-            (&mut v.widgets.hovered, 35),
-            (&mut v.widgets.active, 48),
+            (&mut v.widgets.inactive, 44),
+            (&mut v.widgets.hovered, 84),
+            (&mut v.widgets.active, 95),
         ] {
-            w.weak_bg_fill = Color32::from_rgb(brightness, brightness + 5, brightness + 11);
-            w.bg_stroke = Stroke::new(1., if brightness == 18 { EDGE } else { ACCENT });
+            w.weak_bg_fill = Color32::from_rgb(brightness, brightness + 11, brightness + 7);
+            w.bg_stroke = Stroke::new(1., if brightness == 44 { EDGE } else { ACCENT });
             w.corner_radius = 20.into();
         }
     });

@@ -84,7 +84,7 @@ fn rays() -> Vec<Ray> {
             uv,
             bend,
             fresnel: 0.04 + 0.96 * (1. - nz).powi(5),
-            ambient: 0.17 + 0.23 * light(uv + bend + vec2(-0.13, 0.13)),
+            ambient: 0.55 + 0.32 * light(uv + bend + vec2(-0.13, 0.13)),
         });
     }
     rays
@@ -150,15 +150,15 @@ impl Glass {
                 .max(0.)
                 .powi(2);
             let base = ray.ambient + ray.fresnel * (0.2 + 0.22 * falloff);
-            let transmission = 0.68 * falloff * (1. - ray.fresnel);
+            let transmission = 0.83 * falloff * (1. - ray.fresnel);
             let channel = |tint: f32, k, weight: f32| {
                 (tint * (base + light(ray.uv - shift + ray.bend * k) * transmission * weight))
                     .round() as u8
             };
             image.pixels[ray.pixel] = Color32::from_rgba_unmultiplied(
-                channel(143., 0.86, 0.82),
-                channel(206., 1., 1.),
-                channel(255., 1.14, 1.),
+                channel(crate::theme::ACCENT.r() as f32, 0.86, 0.82),
+                channel(crate::theme::ACCENT.g() as f32, 1., 1.),
+                channel(crate::theme::ACCENT.b() as f32, 1.14, 1.),
                 MASK[ray.pixel],
             );
         }

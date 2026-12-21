@@ -83,11 +83,7 @@ impl eframe::App for App {
             (ui.available_height() * 0.06).min(60.) as i8,
         );
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(egui::Color32::BLACK)
-                    .inner_margin(margin),
-            )
+            .frame(egui::Frame::new().fill(BG).inner_margin(margin))
             .show(ui, |ui| {
                 let height = ui.available_height();
                 self.glass.show(ui);
