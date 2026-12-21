@@ -16,6 +16,13 @@ fn tracked_files_follow_publication_policy() {
             ".gitignore"
                 | "LICENSE"
                 | "README.md"
+                // Public product/design notes and assets used by the desktop client.
+                | "DESIGN.md"
+                | "PRODUCT.md"
+                | "crates/avior-desktop/fonts/GolosBold.ttf"
+                | "crates/avior-desktop/fonts/GolosText.ttf"
+                | "crates/avior-desktop/fonts/OFL.txt"
+                | "crates/avior-desktop/fonts/avior.mask"
                 | "Cargo.toml"
                 | "Cargo.lock"
                 | "rust-toolchain.toml"

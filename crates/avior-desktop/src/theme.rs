@@ -53,9 +53,13 @@ pub fn install(ctx: &Context) {
     });
 }
 pub fn primary(ui: &mut Ui, name: &str, enabled: bool) -> bool {
+    let text = RichText::new(name)
+        .font(FontId::new(16., FontFamily::Name("Bold".into())))
+        .color(if enabled { INK } else { MUTED });
     ui.add_enabled(
         enabled,
-        Button::new(RichText::new(name).font(FontId::new(16., FontFamily::Name("Bold".into()))))
+        Button::new(text)
+            .fill(if enabled { ACCENT } else { INK })
             .corner_radius(26)
             .min_size(vec2(0., 50.)),
     )
@@ -71,13 +75,4 @@ pub fn title(ui: &mut Ui, text: &str) {
 }
 pub fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(MUTED));
-}
-
-pub fn paired_buttons<R>(ui: &mut Ui, buttons: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.allocate_ui_with_layout(
-        vec2(364. + ui.spacing().item_spacing.x, 44.),
-        Layout::left_to_right(Align::Center),
-        buttons,
-    )
-    .inner
 }

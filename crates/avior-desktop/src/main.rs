@@ -23,7 +23,6 @@ struct App {
     glass: glass::Glass,
     key: String,
     instances: std::collections::BTreeMap<PathBuf, (String, bool)>,
-    check_processes: bool,
     failed: bool,
     session: Option<(Invitation, Session)>,
     report: Option<Value>,
@@ -42,7 +41,6 @@ impl Default for App {
             glass: Default::default(),
             key: String::new(),
             instances: Default::default(),
-            check_processes: cfg!(windows),
             failed: false,
             session: None,
             report: None,
@@ -65,6 +63,9 @@ impl eframe::App for App {
                 Event::Connected(invitation, session) => {
                     self.key.clear();
                     self.session = Some((invitation, session));
+                    for (path, label) in discovery::installed() {
+                        self.instances.entry(path).or_insert((label, false));
+                    }
                     self.status.clear();
                 }
                 Event::Scanned(report) => {
@@ -83,12 +84,19 @@ impl eframe::App for App {
         let step = usize::from(self.session.is_some()) + usize::from(self.report.is_some());
         let margin = egui::Margin::symmetric(
             (ui.available_width() * 0.10).min(120.) as i8,
-            (ui.available_height() * 0.06).min(60.) as i8,
+            if ui.available_height() < 540. {
+                12
+            } else {
+                (ui.available_height() * 0.06).min(60.) as i8
+            },
         );
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(margin))
             .show(ui, |ui| {
                 let height = ui.available_height();
+                if height < 520. {
+                    ui.spacing_mut().item_spacing.y = 7.;
+                }
                 self.glass.show(ui);
                 let top = height - ui.available_height();
                 egui::ScrollArea::vertical()
@@ -197,38 +205,8 @@ impl App {
         }
     }
     fn selection(&mut self, ui: &mut egui::Ui, session: Session) {
-        hint(
-            ui,
-            "Перед отправкой вы сможете просмотреть отчёт. Выберите папки Minecraft. В отчёт войдут полные пути, SHA-512 файлов JAR и ZIP ресурспаков, совпадения по именам файлов и папок.",
-        );
+        hint(ui, "Выберите данные для проверки.");
         let mut changed = false;
-        paired_buttons(ui, |ui| {
-            if ui
-                .add_sized([182., 44.], egui::Button::new("Найти инстансы"))
-                .clicked()
-            {
-                self.failed = false;
-                for (path, label) in discovery::installed() {
-                    self.instances.entry(path).or_insert((label, false));
-                }
-                self.status = format!("Найдено инстансов — {}", self.instances.len());
-            }
-            if ui
-                .add_sized([182., 44.], egui::Button::new("Добавить папку"))
-                .clicked()
-                && let Some(base) = rfd::FileDialog::new().pick_folder()
-            {
-                self.failed = false;
-                let paths = discovery::discover(&base);
-                self.status = format!("В папке найдено инстансов — {}", paths.len());
-                for path in paths {
-                    self.instances
-                        .entry(path.clone())
-                        .or_insert(("Вручную".into(), path == base));
-                }
-                changed = true;
-            }
-        });
         let empty = self.instances.is_empty();
         egui::Frame::new()
             .fill(INK)
@@ -237,10 +215,7 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if empty {
-                    hint(
-                        ui,
-                        "Список пуст. Запустите поиск или укажите папку игры вручную.",
-                    );
+                    hint(ui, "Папки Minecraft не найдены.");
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("instances")
@@ -248,17 +223,43 @@ impl App {
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
-                            for (path, (label, selected)) in &mut self.instances {
-                                changed |= ui
-                                    .checkbox(selected, format!("{label} · {}", path.display()))
-                                    .changed();
+                            for (path, (_, selected)) in &mut self.instances {
+                                changed |=
+                                    ui.checkbox(selected, path.display().to_string()).changed();
                             }
                         });
                     });
             });
-        if cfg!(windows) {
-            changed |= ui.checkbox(&mut self.check_processes,"Проверить запущенный Minecraft, пути DLL, Java-агентов и события Sysmon с запуска игры").changed();
+        if ui.link("Добавить папку").clicked()
+            && let Some(base) = rfd::FileDialog::new().pick_folder()
+        {
+            self.failed = false;
+            let paths = discovery::discover(&base);
+            if paths.is_empty() {
+                self.status = "Папки Minecraft не найдены".into();
+            } else {
+                self.status.clear();
+            }
+            for path in paths {
+                let selected = path == base;
+                let entry = self
+                    .instances
+                    .entry(path)
+                    .or_insert(("Вручную".into(), false));
+                if selected {
+                    entry.1 = true;
+                }
+            }
+            changed = true;
         }
+        hint(
+            ui,
+            if cfg!(windows) {
+                "Также проверим запущенную игру. Отчёт содержит её данные, пути и хеши файлов. Его можно просмотреть до отправки."
+            } else {
+                "В отчёт попадут пути и хеши файлов. Перед отправкой вы сможете его просмотреть."
+            },
+        );
         if changed && self.failed {
             self.status.clear();
         }
@@ -267,8 +268,7 @@ impl App {
             .values()
             .filter(|(_, selected)| *selected)
             .count();
-        hint(ui, &format!("Выбрано папок: {count}"));
-        if primary(ui, "Собрать отчёт", count > 0 || self.check_processes) {
+        if primary(ui, "Собрать отчёт", count > 0 || cfg!(windows)) {
             self.busy = true;
             self.report = None;
             self.sent = false;
@@ -278,7 +278,7 @@ impl App {
                 .filter(|(_, (_, selected))| *selected)
                 .map(|(path, _)| path.clone())
                 .collect();
-            let check_processes = self.check_processes;
+            let check_processes = cfg!(windows);
 
             let tx = self.tx.clone();
             let ctx = ui.ctx().clone();
@@ -321,21 +321,11 @@ impl App {
                 self.status.clear();
                 return;
             }
-            let mut preview = |ui: &mut egui::Ui| {
-                preview_button(ui, &mut self.preview_open, report, &self.preview)
-            };
+            preview_button(ui, &mut self.preview_open, report, &self.preview);
             let send = if self.sent {
-                preview(ui);
                 false
             } else {
-                paired_buttons(ui, |ui| {
-                    preview(ui);
-                    ui.add_sized(
-                        [182., 44.],
-                        egui::Button::new(egui::RichText::new("Отправить отчёт").color(ACCENT)),
-                    )
-                    .clicked()
-                })
+                primary(ui, "Отправить отчёт", true)
             };
             if send {
                 let report = report.clone();
@@ -360,10 +350,7 @@ fn preview_button(
     report: &Value,
     preview: &str,
 ) -> egui::Response {
-    let button = ui.add_sized(
-        [182., 44.],
-        egui::Button::new("Просмотреть отчет").wrap_mode(egui::TextWrapMode::Extend),
-    );
+    let button = ui.link("Просмотреть отчёт");
     if button.clicked() {
         *open = true;
     }

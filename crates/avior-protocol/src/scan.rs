@@ -2,12 +2,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MAX_FILE: u64 = 128 * 1024 * 1024;
 const MAX_TOTAL: u64 = 16 * 1024 * 1024 * 1024;
 
 pub fn fingerprint(data: &[u8]) -> u32 {
@@ -35,6 +34,55 @@ pub fn fingerprint(data: &[u8]) -> u32 {
     h ^= h >> 13;
     h = h.wrapping_mul(m);
     h ^ (h >> 15)
+}
+
+// MurmurHash2 includes the filtered length in its initial state, so it needs a
+// second pass over the file. Keep only a partial word between reads.
+fn fingerprint_reader(
+    mut reader: impl Read,
+    filtered_len: u32,
+    expected_hash: &[u8],
+) -> Result<u32, String> {
+    let m = 0x5bd1e995u32;
+    let mut h = 1u32 ^ filtered_len;
+    let mut word = [0u8; 4];
+    let mut used = 0;
+    let mut buffer = [0u8; 65536];
+    let mut hash = Sha512::new();
+    loop {
+        let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        for &byte in &buffer[..n] {
+            if matches!(byte, 9 | 10 | 13 | 32) {
+                continue;
+            }
+            word[used] = byte;
+            used += 1;
+            if used == 4 {
+                let mut k = u32::from_le_bytes(word);
+                k = k.wrapping_mul(m);
+                k ^= k >> 24;
+                k = k.wrapping_mul(m);
+                h = h.wrapping_mul(m) ^ k;
+                used = 0;
+            }
+        }
+    }
+    if hash.finalize().as_slice() != expected_hash {
+        return Err("Файл изменился во время проверки".into());
+    }
+    if used != 0 {
+        for (i, byte) in word[..used].iter().enumerate() {
+            h ^= u32::from(*byte) << (8 * i);
+        }
+        h = h.wrapping_mul(m);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(m);
+    Ok(h ^ (h >> 15))
 }
 
 pub fn scan(root: &Path) -> Result<Value, String> {
@@ -120,9 +168,7 @@ pub fn scan_many(roots: &[std::path::PathBuf]) -> Result<Value, String> {
                 if is_link(&meta) || !meta.is_file() {
                     return Err("Файл изменился".into());
                 }
-                if (is_mod && meta.len() > MAX_FILE)
-                    || total + meta.len() > MAX_TOTAL
-                    || mods.len() + packs.len() + jars.len() >= 20000
+                if total + meta.len() > MAX_TOTAL || mods.len() + packs.len() + jars.len() >= 20000
                 {
                     return Err(format!("Превышен лимит сбора — {}", path.display()));
                 }
@@ -138,14 +184,14 @@ pub fn scan_many(roots: &[std::path::PathBuf]) -> Result<Value, String> {
                     use std::os::windows::fs::OpenOptionsExt;
                     options.custom_flags(0x00200000);
                 }
-                let file = options.open(&path).map_err(|_| "Ошибка открытия файла")?;
+                let mut file = options.open(&path).map_err(|_| "Ошибка открытия файла")?;
                 let opened = file.metadata().map_err(|_| "Ошибка чтения файла")?;
                 if is_link(&opened) || !opened.is_file() || !same_file(&meta, &opened) {
                     return Err("Файл изменился во время проверки".into());
                 }
                 let mut hash = Sha512::new();
                 let mut reader = (&file).take(opened.len().min(MAX_TOTAL - total) + 1);
-                let mut data = Vec::new();
+                let mut filtered_len = 0u32;
                 let mut buffer = [0; 65536];
                 let mut size = 0;
                 loop {
@@ -156,9 +202,25 @@ pub fn scan_many(roots: &[std::path::PathBuf]) -> Result<Value, String> {
                     hash.update(&buffer[..n]);
                     size += n as u64;
                     if is_mod {
-                        data.extend_from_slice(&buffer[..n]);
+                        filtered_len = filtered_len.wrapping_add(
+                            buffer[..n]
+                                .iter()
+                                .filter(|b| !matches!(b, 9 | 10 | 13 | 32))
+                                .count() as u32,
+                        );
                     }
                 }
+                let digest = hash.finalize();
+                let fingerprint = if is_mod {
+                    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+                    Some(fingerprint_reader(
+                        (&file).take(opened.len() + 1),
+                        filtered_len,
+                        &digest,
+                    )?)
+                } else {
+                    None
+                };
                 let after = file.metadata().map_err(|_| "Ошибка чтения файла")?;
                 if opened.len() != after.len() || opened.modified().ok() != after.modified().ok() {
                     return Err("Файл изменился во время проверки".into());
@@ -168,10 +230,9 @@ pub fn scan_many(roots: &[std::path::PathBuf]) -> Result<Value, String> {
                 if size != opened.len() || total > MAX_TOTAL {
                     return Err("Размер файла изменился или превышен лимит".into());
                 }
-                let mut record =
-                    json!({"name":name,"path":path,"sha512":format!("{:x}",hash.finalize())});
-                if is_mod {
-                    record["fingerprint"] = fingerprint(&data).into();
+                let mut record = json!({"name":name,"path":path,"sha512":format!("{:x}",digest)});
+                if let Some(fingerprint) = fingerprint {
+                    record["fingerprint"] = fingerprint.into();
                 }
                 if is_mod {
                     mods.push(record)
@@ -225,6 +286,41 @@ fn same_file(before: &fs::Metadata, after: &fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streaming_fingerprint_matches_original_across_buffer_boundaries() {
+        for len in [0, 1, 3, 4, 5, 65535, 65536, 65537, 131075] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let filtered_len = data
+                .iter()
+                .filter(|b| !matches!(b, 9 | 10 | 13 | 32))
+                .count() as u32;
+            assert_eq!(
+                fingerprint_reader(&data[..], filtered_len, &Sha512::digest(&data)).unwrap(),
+                fingerprint(&data)
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_fingerprint_rejects_changed_file_contents() {
+        let expected = Sha512::digest(b"abcd");
+        assert!(fingerprint_reader(&b"abce"[..], 4, &expected).is_err());
+    }
+
+    #[test]
+    fn scan_accepts_mod_larger_than_128_mib() {
+        let root = std::env::temp_dir().join(format!("avior-large-mod-{}", std::process::id()));
+        fs::create_dir_all(root.join("mods")).unwrap();
+        let file = fs::File::create(root.join("mods/large.jar")).unwrap();
+        file.set_len(128 * 1024 * 1024 + 1).unwrap();
+        let report = scan(&root).unwrap();
+        assert_eq!(
+            report["collectors"][0]["files"].as_array().unwrap().len(),
+            1
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn fingerprint_ignores_whitespace() {
         assert_eq!(fingerprint(b"a b\nc\td\r"), fingerprint(b"abcd"));
