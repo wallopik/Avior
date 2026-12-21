@@ -27,6 +27,7 @@ struct App {
     failed: bool,
     session: Option<(Invitation, Session)>,
     report: Option<Value>,
+    preview_open: bool,
     preview: String,
     status: String,
     busy: bool,
@@ -45,6 +46,7 @@ impl Default for App {
             failed: false,
             session: None,
             report: None,
+            preview_open: false,
             preview: String::new(),
             status: String::new(),
             busy: false,
@@ -66,6 +68,7 @@ impl eframe::App for App {
                     self.status.clear();
                 }
                 Event::Scanned(report) => {
+                    self.preview_open = false;
                     self.preview = serde_json::to_string_pretty(&report).unwrap_or_default();
                     self.report = Some(report);
                     self.status.clear();
@@ -101,7 +104,7 @@ impl eframe::App for App {
                             let measured = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(240.);
                             ui.add_space(((height - measured) * 0.5 - top).max(4.));
                             let start = ui.cursor().top();
-                            self.page(ui, step, height - top);
+                            self.page(ui, step);
                             let actual = ui.min_rect().bottom() - start;
                             if (actual - measured).abs() > 1. {
                                 ui.data_mut(|d| d.insert_temp(id, actual));
@@ -113,7 +116,7 @@ impl eframe::App for App {
     }
 }
 impl App {
-    fn page(&mut self, ui: &mut egui::Ui, step: usize, room: f32) {
+    fn page(&mut self, ui: &mut egui::Ui, step: usize) {
         if let Some((_, session)) = &self.session {
             hint(
                 ui,
@@ -126,7 +129,7 @@ impl App {
                 0 => "Проверка Minecraft",
                 1 => "Что проверить?",
                 _ if self.sent => "Отчёт отправлен",
-                _ => "Проверьте отчёт",
+                _ => "Отчёт готов",
             },
         );
         if self.busy {
@@ -146,7 +149,7 @@ impl App {
         }
         if let Some((invitation, session)) = self.session.clone() {
             if self.report.is_some() {
-                self.review(ui, invitation, session, room);
+                self.review(ui, invitation, session);
             } else {
                 self.selection(ui, session);
             }
@@ -309,60 +312,16 @@ impl App {
             });
         }
     }
-    fn review(&mut self, ui: &mut egui::Ui, invitation: Invitation, session: Session, room: f32) {
+    fn review(&mut self, ui: &mut egui::Ui, invitation: Invitation, session: Session) {
         if let Some(report) = self.report.as_ref() {
             if !self.sent && ui.link("Изменить выбор").clicked() {
                 self.report = None;
+                self.preview_open = false;
                 self.preview.clear();
                 self.status.clear();
                 return;
             }
-            if let Some(runtime) = report.get("minecraft_runtime") {
-                if runtime["status"] != "ok" {
-                    ui.label("Проверка процессов недоступна");
-                } else {
-                    ui.label(format!(
-                        "Процессов Minecraft найдено — {}. Не удалось определить — {}",
-                        runtime["processes"].as_array().map_or(0, Vec::len),
-                        runtime["unclassified"]
-                    ));
-                    for game in runtime["processes"].as_array().into_iter().flatten() {
-                        ui.label(format!(
-                            "PID {} · модули {} · внешние {} · Sysmon {} · удалённые потоки {}",
-                            game["pid"],
-                            game["module_status"],
-                            game["external_modules"],
-                            game["history_status"],
-                            game["remote_thread_events"]
-                        ));
-                    }
-                }
-            }
-            ui.label(
-                        "Внешняя DLL, удалённый поток или совпадение имени сами по себе не доказывают использование чита.",
-                    );
-            egui::Frame::new()
-                .fill(INK)
-                .corner_radius(8)
-                .inner_margin(12)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.vertical(|ui| {
-                        ui.set_width(ui.available_width());
-                        egui::ScrollArea::both()
-                            .max_height((room - 340.).clamp(90., 230.))
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&self.preview).monospace(),
-                                    )
-                                    .halign(egui::Align::Min)
-                                    .extend()
-                                    .selectable(true),
-                                );
-                            });
-                    });
-                });
+            preview_button(ui, &mut self.preview_open, report, &self.preview);
             let (save, send) = if self.sent {
                 (ui.button("Сохранить JSON…").clicked(), false)
             } else {
@@ -408,6 +367,93 @@ impl App {
         }
     }
 }
+fn preview_button(
+    ui: &mut egui::Ui,
+    open: &mut bool,
+    report: &Value,
+    preview: &str,
+) -> egui::Response {
+    let button = ui.button("Просмотреть отчет");
+    if button.clicked() {
+        *open = true;
+    }
+    if *open {
+        report_modal(ui.ctx(), open, report, preview);
+    }
+    button
+}
+
+fn report_modal(ctx: &egui::Context, open: &mut bool, report: &Value, preview: &str) {
+    let size = ctx.content_rect().size();
+    let modal = egui::Modal::new(egui::Id::new("report_preview"))
+        .frame(
+            egui::Frame::new()
+                .fill(BG)
+                .corner_radius(16)
+                .inner_margin(22),
+        )
+        .show(ctx, |ui| {
+            ui.set_width((size.x - 100.).clamp(280., 740.));
+            ui.horizontal(|ui| {
+                ui.heading("Просмотр отчёта");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Закрыть").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+            egui::ScrollArea::vertical()
+                .max_height(size.y * 0.68)
+                .show(ui, |ui| {
+                    report_details(ui, report);
+                    egui::Frame::new()
+                        .fill(INK)
+                        .corner_radius(8)
+                        .inner_margin(12)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::ScrollArea::both()
+                                .max_height(size.y * 0.44)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(preview).monospace())
+                                            .extend()
+                                            .selectable(true),
+                                    );
+                                });
+                        });
+                });
+        });
+    if modal.should_close() {
+        *open = false;
+    }
+}
+fn report_details(ui: &mut egui::Ui, report: &Value) {
+    if let Some(runtime) = report.get("minecraft_runtime") {
+        if runtime["status"] != "ok" {
+            ui.label("Проверка процессов недоступна");
+        } else {
+            ui.label(format!(
+                "Процессов Minecraft найдено — {}. Не удалось определить — {}",
+                runtime["processes"].as_array().map_or(0, Vec::len),
+                runtime["unclassified"]
+            ));
+            for game in runtime["processes"].as_array().into_iter().flatten() {
+                ui.label(format!(
+                    "PID {} · модули {} · внешние {} · Sysmon {} · удалённые потоки {}",
+                    game["pid"],
+                    game["module_status"],
+                    game["external_modules"],
+                    game["history_status"],
+                    game["remote_thread_events"]
+                ));
+            }
+        }
+    }
+    ui.label(
+                        "Внешняя DLL, удалённый поток или совпадение имени сами по себе не доказывают использование чита.",
+                    );
+}
 fn main() -> eframe::Result {
     eframe::run_native(
         "Avior",
@@ -422,4 +468,49 @@ fn main() -> eframe::Result {
             Ok(Box::<App>::default())
         }),
     )
+}
+
+#[test]
+fn preview_requires_click_and_stays_closed_after_escape() {
+    use egui::{Event, Key, PointerButton, RawInput};
+    let ctx = egui::Context::default();
+    let mut open = App::default().preview_open;
+    let mut pos = egui::Pos2::ZERO;
+    let mut frame = |events| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                pos = preview_button(ui, &mut open, &Value::Null, "{}")
+                    .rect
+                    .center();
+            },
+        );
+        output.textures_delta.clear();
+        (open, pos)
+    };
+    let (visible, button) = frame(vec![]);
+    assert!(!visible);
+    let click = |pressed| Event::PointerButton {
+        pos: button,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(vec![Event::PointerMoved(button), click(true)]);
+    assert!(frame(vec![click(false)]).0);
+    assert!(frame(vec![]).0);
+    assert!(
+        !frame(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default()
+        }])
+        .0
+    );
+    assert!(!frame(vec![]).0);
 }
