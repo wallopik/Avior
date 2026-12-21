@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod glass;
 mod theme;
 use avior_protocol::{Invitation, Session, discovery, processes, scan};
 use eframe::egui;
@@ -19,6 +20,7 @@ enum Event {
     Error(String),
 }
 struct App {
+    glass: glass::Glass,
     key: String,
     instances: std::collections::BTreeMap<PathBuf, (String, bool)>,
     check_processes: bool,
@@ -36,6 +38,7 @@ impl Default for App {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            glass: Default::default(),
             key: String::new(),
             instances: Default::default(),
             check_processes: cfg!(windows),
@@ -75,25 +78,39 @@ impl eframe::App for App {
             }
         }
         let step = usize::from(self.session.is_some()) + usize::from(self.report.is_some());
-        rail(ui, step);
+        let margin = egui::Margin::symmetric(
+            (ui.available_width() * 0.10).min(120.) as i8,
+            (ui.available_height() * 0.06).min(60.) as i8,
+        );
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(32))
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::BLACK)
+                    .inner_margin(margin),
+            )
             .show(ui, |ui| {
                 let height = ui.available_height();
+                self.glass.show(ui);
+                let top = height - ui.available_height();
                 egui::ScrollArea::vertical()
                     .id_salt(("main", step))
                     .show(ui, |ui| {
-                        self.page(ui, step, height);
+                        ui.vertical_centered(|ui| {
+                            ui.set_width(ui.available_width().min(if step == 0 {
+                                500.
+                            } else {
+                                680.
+                            }));
+                            let content_height = if step == 0 { 252. } else { 380. };
+                            ui.add_space(((height - content_height) * 0.5 - top).max(10.));
+                            self.page(ui, step);
+                        });
                     });
             });
     }
 }
 impl App {
-    fn page(&mut self, ui: &mut egui::Ui, step: usize, height: f32) {
-        ui.set_width(ui.available_width());
-        if step == 0 {
-            ui.add_space((height - 350.).max(0.) * 0.42);
-        }
+    fn page(&mut self, ui: &mut egui::Ui, step: usize) {
         if let Some((_, session)) = &self.session {
             hint(
                 ui,
@@ -103,7 +120,7 @@ impl App {
         title(
             ui,
             match step {
-                0 => "Подключение к проверке",
+                0 => "Проверка Minecraft",
                 1 => "Что проверить?",
                 _ if self.sent => "Отчёт отправлен",
                 _ => "Проверьте отчёт",
@@ -121,7 +138,7 @@ impl App {
                 if self.failed {
                     egui::Color32::from_rgb(255, 154, 141)
                 } else {
-                    MINT
+                    ACCENT
                 },
                 &self.status,
             );
@@ -137,18 +154,15 @@ impl App {
         }
     }
     fn connect(&mut self, ui: &mut egui::Ui) {
-        hint(
-            ui,
-            "Введите одноразовый ключ от администратора сервера Minecraft.",
-        );
-        ui.add_space(16.);
-        ui.label("Ключ подключения");
+        ui.label("Введите одноразовый ключ от администратора.");
+        ui.add_space(10.);
         let input = ui.add(
             egui::TextEdit::singleline(&mut self.key)
-                .hint_text("Вставьте ключ")
+                .hint_text("Ключ подключения")
+                .horizontal_align(egui::Align::Center)
                 .password(true)
-                .margin(12)
-                .desired_width(f32::INFINITY),
+                .margin(14)
+                .desired_width(330.),
         );
         if input.changed() {
             self.status.clear();
@@ -177,16 +191,11 @@ impl App {
                 }
             }
         }
-        ui.add_space(6.);
-        hint(
-            ui,
-            "Вы сами выбираете данные и решаете, отправлять ли отчёт после просмотра.",
-        );
     }
     fn selection(&mut self, ui: &mut egui::Ui, session: Session) {
         hint(
             ui,
-            "Выберите папки Minecraft. В отчёт войдут полные пути, SHA-512 файлов JAR и ZIP ресурспаков, совпадения по именам файлов и папок.",
+            "Перед отправкой вы сможете просмотреть отчёт. Выберите папки Minecraft. В отчёт войдут полные пути, SHA-512 файлов JAR и ZIP ресурспаков, совпадения по именам файлов и папок.",
         );
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
