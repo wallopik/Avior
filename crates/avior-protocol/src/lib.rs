@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::{io::Read, time::Duration};
 use url::Url;
 
+pub mod discovery;
+pub mod processes;
 pub mod scan;
 
 #[derive(Deserialize)]
