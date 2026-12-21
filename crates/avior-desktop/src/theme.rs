@@ -36,6 +36,7 @@ pub fn install(ctx: &Context) {
         }
         let v = &mut s.visuals;
         v.panel_fill = BG;
+        v.hyperlink_color = ACCENT;
         v.extreme_bg_color = INK;
         v.override_text_color = Some(TEXT);
         v.selection.stroke = Stroke::new(1.5, ACCENT);
@@ -70,4 +71,13 @@ pub fn title(ui: &mut Ui, text: &str) {
 }
 pub fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(MUTED));
+}
+
+pub fn paired_buttons<R>(ui: &mut Ui, buttons: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(
+        vec2(364. + ui.spacing().item_spacing.x, 44.),
+        Layout::left_to_right(Align::Center),
+        buttons,
+    )
+    .inner
 }

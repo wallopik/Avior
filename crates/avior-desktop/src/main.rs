@@ -97,16 +97,23 @@ impl eframe::App for App {
                             } else {
                                 680.
                             }));
-                            let content_height = if step == 0 { 252. } else { 380. };
-                            ui.add_space(((height - content_height) * 0.5 - top).max(10.));
-                            self.page(ui, step);
+                            let id = ui.id().with(("page_height", step, self.busy, self.sent));
+                            let measured = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(240.);
+                            ui.add_space(((height - measured) * 0.5 - top).max(4.));
+                            let start = ui.cursor().top();
+                            self.page(ui, step, height - top);
+                            let actual = ui.min_rect().bottom() - start;
+                            if (actual - measured).abs() > 1. {
+                                ui.data_mut(|d| d.insert_temp(id, actual));
+                                ui.ctx().request_discard("center Avior content");
+                            }
                         });
                     });
             });
     }
 }
 impl App {
-    fn page(&mut self, ui: &mut egui::Ui, step: usize) {
+    fn page(&mut self, ui: &mut egui::Ui, step: usize, room: f32) {
         if let Some((_, session)) = &self.session {
             hint(
                 ui,
@@ -123,10 +130,8 @@ impl App {
             },
         );
         if self.busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(["Подключаемся…", "Собираем отчёт…", "Отправляем отчёт…"][step]);
-            });
+            ui.spinner();
+            ui.label(["Подключаемся…", "Собираем отчёт…", "Отправляем отчёт…"][step]);
             return;
         }
         if !self.status.is_empty() {
@@ -141,7 +146,7 @@ impl App {
         }
         if let Some((invitation, session)) = self.session.clone() {
             if self.report.is_some() {
-                self.review(ui, invitation, session);
+                self.review(ui, invitation, session, room);
             } else {
                 self.selection(ui, session);
             }
@@ -194,15 +199,20 @@ impl App {
             "Перед отправкой вы сможете просмотреть отчёт. Выберите папки Minecraft. В отчёт войдут полные пути, SHA-512 файлов JAR и ZIP ресурспаков, совпадения по именам файлов и папок.",
         );
         let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Найти инстансы").clicked() {
+        paired_buttons(ui, |ui| {
+            if ui
+                .add_sized([182., 44.], egui::Button::new("Найти инстансы"))
+                .clicked()
+            {
                 self.failed = false;
                 for (path, label) in discovery::installed() {
                     self.instances.entry(path).or_insert((label, false));
                 }
                 self.status = format!("Найдено инстансов — {}", self.instances.len());
             }
-            if ui.button("Добавить папку").clicked()
+            if ui
+                .add_sized([182., 44.], egui::Button::new("Добавить папку"))
+                .clicked()
                 && let Some(base) = rfd::FileDialog::new().pick_folder()
             {
                 self.failed = false;
@@ -233,11 +243,14 @@ impl App {
                     .id_salt("instances")
                     .max_height(180.)
                     .show(ui, |ui| {
-                        for (path, (label, selected)) in &mut self.instances {
-                            changed |= ui
-                                .checkbox(selected, format!("{label} · {}", path.display()))
-                                .changed();
-                        }
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            for (path, (label, selected)) in &mut self.instances {
+                                changed |= ui
+                                    .checkbox(selected, format!("{label} · {}", path.display()))
+                                    .changed();
+                            }
+                        });
                     });
             });
         if cfg!(windows) {
@@ -296,9 +309,9 @@ impl App {
             });
         }
     }
-    fn review(&mut self, ui: &mut egui::Ui, invitation: Invitation, session: Session) {
+    fn review(&mut self, ui: &mut egui::Ui, invitation: Invitation, session: Session, room: f32) {
         if let Some(report) = self.report.as_ref() {
-            if !self.sent && ui.button("Изменить выбор").clicked() {
+            if !self.sent && ui.link("Изменить выбор").clicked() {
                 self.report = None;
                 self.preview.clear();
                 self.status.clear();
@@ -334,15 +347,38 @@ impl App {
                 .inner_margin(12)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    egui::ScrollArea::both().max_height(230.).show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&self.preview).monospace())
-                                .extend()
-                                .selectable(true),
-                        );
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::both()
+                            .max_height((room - 340.).clamp(90., 230.))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&self.preview).monospace(),
+                                    )
+                                    .halign(egui::Align::Min)
+                                    .extend()
+                                    .selectable(true),
+                                );
+                            });
                     });
                 });
-            if ui.button("Сохранить JSON…").clicked()
+            let (save, send) = if self.sent {
+                (ui.button("Сохранить JSON…").clicked(), false)
+            } else {
+                paired_buttons(ui, |ui| {
+                    (
+                        ui.add_sized([182., 44.], egui::Button::new("Сохранить JSON…"))
+                            .clicked(),
+                        ui.add_sized(
+                            [182., 44.],
+                            egui::Button::new(egui::RichText::new("Отправить отчёт").color(ACCENT)),
+                        )
+                        .clicked(),
+                    )
+                })
+            };
+            if save
                 && let Some(path) = rfd::FileDialog::new()
                     .set_file_name("avior-report.json")
                     .save_file()
@@ -355,7 +391,7 @@ impl App {
                 }
                 .into();
             }
-            if !self.sent && primary(ui, "Отправить отчёт", true) {
+            if send {
                 let report = report.clone();
                 self.busy = true;
                 let tx = self.tx.clone();
