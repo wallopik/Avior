@@ -321,35 +321,22 @@ impl App {
                 self.status.clear();
                 return;
             }
-            preview_button(ui, &mut self.preview_open, report, &self.preview);
-            let (save, send) = if self.sent {
-                (ui.button("Сохранить JSON…").clicked(), false)
+            let mut preview = |ui: &mut egui::Ui| {
+                preview_button(ui, &mut self.preview_open, report, &self.preview)
+            };
+            let send = if self.sent {
+                preview(ui);
+                false
             } else {
                 paired_buttons(ui, |ui| {
-                    (
-                        ui.add_sized([182., 44.], egui::Button::new("Сохранить JSON…"))
-                            .clicked(),
-                        ui.add_sized(
-                            [182., 44.],
-                            egui::Button::new(egui::RichText::new("Отправить отчёт").color(ACCENT)),
-                        )
-                        .clicked(),
+                    preview(ui);
+                    ui.add_sized(
+                        [182., 44.],
+                        egui::Button::new(egui::RichText::new("Отправить отчёт").color(ACCENT)),
                     )
+                    .clicked()
                 })
             };
-            if save
-                && let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("avior-report.json")
-                    .save_file()
-            {
-                self.failed = std::fs::write(path, &self.preview).is_err();
-                self.status = if self.failed {
-                    "Не удалось сохранить отчёт"
-                } else {
-                    "Отчёт сохранён"
-                }
-                .into();
-            }
             if send {
                 let report = report.clone();
                 self.busy = true;
@@ -373,7 +360,10 @@ fn preview_button(
     report: &Value,
     preview: &str,
 ) -> egui::Response {
-    let button = ui.button("Просмотреть отчет");
+    let button = ui.add_sized(
+        [182., 44.],
+        egui::Button::new("Просмотреть отчет").wrap_mode(egui::TextWrapMode::Extend),
+    );
     if button.clicked() {
         *open = true;
     }
@@ -385,6 +375,7 @@ fn preview_button(
 
 fn report_modal(ctx: &egui::Context, open: &mut bool, report: &Value, preview: &str) {
     let size = ctx.content_rect().size();
+    let saved = egui::Id::new("report_save_result");
     let modal = egui::Modal::new(egui::Id::new("report_preview"))
         .frame(
             egui::Frame::new()
@@ -400,11 +391,29 @@ fn report_modal(ctx: &egui::Context, open: &mut bool, report: &Value, preview: &
                     if ui.button("Закрыть").clicked() {
                         ui.close();
                     }
+                    if ui.button("Сохранить JSON…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .set_file_name("avior-report.json")
+                            .save_file()
+                    {
+                        let success = std::fs::write(path, preview).is_ok();
+                        ui.data_mut(|d| d.insert_temp(saved, success));
+                    }
                 });
             });
             egui::ScrollArea::vertical()
                 .max_height(size.y * 0.68)
                 .show(ui, |ui| {
+                    if let Some(success) = ui.data(|d| d.get_temp::<bool>(saved)) {
+                        if success {
+                            ui.colored_label(ACCENT, "Отчёт сохранён");
+                        } else {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(255, 154, 141),
+                                "Не удалось сохранить отчёт",
+                            );
+                        }
+                    }
                     report_details(ui, report);
                     egui::Frame::new()
                         .fill(INK)
@@ -425,6 +434,7 @@ fn report_modal(ctx: &egui::Context, open: &mut bool, report: &Value, preview: &
                 });
         });
     if modal.should_close() {
+        ctx.data_mut(|d| d.remove::<bool>(saved));
         *open = false;
     }
 }
