@@ -81,7 +81,7 @@ impl Invitation {
         let client = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
-            .user_agent("Avior/0.1.0")
+            .user_agent(concat!("Avior/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| "Ошибка HTTP-клиента")?;
         let response = client

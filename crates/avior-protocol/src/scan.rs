@@ -251,7 +251,7 @@ pub fn scan_many(roots: &[std::path::PathBuf]) -> Result<Value, String> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "Ошибка часов")?
         .as_secs();
-    let report = json!({"schema_version":2,"client_version":"0.1.0","created_at":created_at,"instances":roots,"other_jars":jars,"name_matches":hits,"skipped_links":skipped,
+    let report = json!({"schema_version":2,"client_version":env!("CARGO_PKG_VERSION"),"created_at":created_at,"instances":roots,"other_jars":jars,"name_matches":hits,"skipped_links":skipped,
         "collectors":[{"id":"minecraft.mods","status":"ok","files":mods},{"id":"minecraft.resourcepacks","status":"ok","files":[],"inventory":packs}]});
     if serde_json::to_vec(&report).unwrap().len() > 4 * 1024 * 1024 - 4096 {
         return Err("Отчёт больше 4 МиБ. Выберите меньше инстансов".into());
